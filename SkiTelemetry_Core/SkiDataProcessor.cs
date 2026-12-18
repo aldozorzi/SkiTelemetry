@@ -20,6 +20,127 @@ public class SkiDataProcessor
         public Queue<double> AccYBuf = new(5);
         public Queue<double> AccZBuf = new(5);
         public bool IsInitialized = false;
+        public readonly AttitudeFilter Attitude = new();
+    }
+
+    // Stima l'assetto con giroscopio + accelerometro (Mahony) e restituisce la
+    // rotazione (twist) attorno all'asse longitudinale dello sci. Il beccheggio
+    // resta uno "swing" e non entra nella misura dell'inclinazione laterale.
+    private sealed class AttitudeFilter
+    {
+        private const double DegToRad = Math.PI / 180.0;
+        private const double RadToDeg = 180.0 / Math.PI;
+        private const double Kp = 1.0;
+        private const double Ki = 0.05;
+
+        private double _w = 1, _x, _y, _z;
+        private double _ix, _iy, _iz;
+        private bool _initialized;
+        private double _rw = 1, _rx, _ry, _rz;
+
+        public bool ReferencePending { get; set; } = true;
+
+        public void Reset()
+        {
+            _w = 1; _x = _y = _z = 0;
+            _ix = _iy = _iz = 0;
+            _initialized = false;
+            _rw = 1; _rx = _ry = _rz = 0;
+            ReferencePending = true;
+        }
+
+        public void Update(double gx, double gy, double gz,
+                           double ax, double ay, double az,
+                           double dt, bool accTrusted)
+        {
+            double norm = Math.Sqrt(ax * ax + ay * ay + az * az);
+            if (norm < 0.3) return;
+            ax /= norm; ay /= norm; az /= norm;
+
+            if (!_initialized)
+            {
+                InitFromGravity(ax, ay, az);
+                _initialized = true;
+            }
+
+            if (ReferencePending)
+            {
+                _rw = _w; _rx = _x; _ry = _y; _rz = _z;
+                ReferencePending = false;
+            }
+
+            var (ex, ey, ez) = RotateByConjugate(_w, _x, _y, _z, 0, 1, 0);
+
+            double cx = ey * az - ez * ay;
+            double cy = ez * ax - ex * az;
+            double cz = ex * ay - ey * ax;
+
+            double kp = accTrusted ? Kp : 0.0;
+            double ki = accTrusted ? Ki : 0.0;
+            _ix += ki * cx * dt;
+            _iy += ki * cy * dt;
+            _iz += ki * cz * dt;
+
+            double wx = gx * DegToRad + kp * cx + _ix;
+            double wy = gy * DegToRad + kp * cy + _iy;
+            double wz = gz * DegToRad + kp * cz + _iz;
+
+            double qw = _w, qx = _x, qy = _y, qz = _z;
+            double dw = 0.5 * (-qx * wx - qy * wy - qz * wz) * dt;
+            double dx = 0.5 * (qw * wx + qy * wz - qz * wy) * dt;
+            double dy = 0.5 * (qw * wy + qz * wx - qx * wz) * dt;
+            double dz = 0.5 * (qw * wz + qx * wy - qy * wx) * dt;
+
+            _w = qw + dw; _x = qx + dx; _y = qy + dy; _z = qz + dz;
+            double n = Math.Sqrt(_w * _w + _x * _x + _y * _y + _z * _z);
+            if (n > 1e-9) { _w /= n; _x /= n; _y /= n; _z /= n; }
+        }
+
+        public double TwistZDegrees()
+        {
+            // q_rel = conj(q_ref) * q
+            double rw = _rw * _w + _rx * _x + _ry * _y + _rz * _z;
+            double rz = _rw * _z - _rx * _y + _ry * _x - _rz * _w;
+
+            if (rw < 0) { rw = -rw; rz = -rz; }
+            double angle = 2.0 * Math.Atan2(rz, rw) * RadToDeg;
+            angle = ((angle + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
+            return Math.Clamp(angle, -85.0, 85.0);
+        }
+
+        private void InitFromGravity(double ax, double ay, double az)
+        {
+            double cx = az;
+            double cz = -ax;
+            double s = Math.Sqrt(cx * cx + cz * cz);
+            double angle = Math.Atan2(s, ay);
+
+            if (s < 1e-6)
+            {
+                _w = 1; _x = _y = _z = 0;
+                return;
+            }
+
+            double half = angle / 2.0;
+            double sinHalf = Math.Sin(half) / s;
+            _w = Math.Cos(half);
+            _x = cx * sinHalf;
+            _y = 0;
+            _z = cz * sinHalf;
+        }
+
+        private static (double x, double y, double z) RotateByConjugate(
+            double w, double x, double y, double z,
+            double vx, double vy, double vz)
+        {
+            double tx = 2.0 * (-y * vz + z * vy);
+            double ty = 2.0 * (-z * vx + x * vz);
+            double tz = 2.0 * (-x * vy + y * vx);
+            double rx = vx + w * tx + (-y * tz + z * ty);
+            double ry = vy + w * ty + (-z * tx + x * tz);
+            double rz = vz + w * tz + (-x * ty + y * tx);
+            return (rx, ry, rz);
+        }
     }
     private readonly FilterState _fL = new();
     private readonly FilterState _fR = new();
@@ -59,8 +180,8 @@ public class SkiDataProcessor
         FilterState f = (p.Side == SensorSide.Left) ? _fL : _fR;
         CalibrationOffsets currentOffset = (p.Side == SensorSide.Left) ? _leftOffsets : _rightOffsets;
 
-        // 1. CALIBRAZIONE (Sottrazione Bias)
-        p.AccX -= (float)currentOffset.AccX; p.AccY -= (float)currentOffset.AccY; p.AccZ -= (float)currentOffset.AccZ;
+        // 1. CALIBRAZIONE: solo bias giroscopico. L'accelerometro misura la
+        // gravita', non un errore: sottrarre la posa lo corromperebbe.
         p.GyroX -= (float)currentOffset.GyroX; p.GyroY -= (float)currentOffset.GyroY; p.GyroZ -= (float)currentOffset.GyroZ;
         //System.Diagnostics.Debug.WriteLine($"p.GyroZ: {p.GyroZ}");
 
@@ -93,7 +214,8 @@ public class SkiDataProcessor
             f.AccX = p.AccX; f.AccY = p.AccY; f.AccZ = p.AccZ;
             f.GyroX = p.GyroX; f.GyroY = p.GyroY; f.GyroZ = p.GyroZ;
 
-            f.Roll = AccelerometerRoll(p.AccX, p.AccY, p.AccZ);
+            f.Attitude.Reset();
+            f.Roll = 0;
 
             for (int i = 0; i < 5; i++)
             {
@@ -131,31 +253,17 @@ public class SkiDataProcessor
         double rawG = Math.Sqrt(p.SmoothAccX * p.SmoothAccX + p.SmoothAccY * p.SmoothAccY + p.SmoothAccZ * p.SmoothAccZ);
         p.AdjustedG = rawG;
 
-        // 7. ROLL (filtro complementare giroscopio/accelerometro)
-        // A riposo ci fidiamo dell'accelerometro per correggere la deriva del giroscopio.
-        // All'aumentare della forza G l'accelerometro e' sempre piu' inquinato dalla
-        // centrifuga, quindi riduciamo il suo peso e ci affidiamo di piu' al giroscopio.
-        const double accWeightBase = 0.07;
-        const double accWeightMin = 0.03;
-
-        double safeAccRoll = AccelerometerRoll(p.SmoothAccX, p.SmoothAccY, p.SmoothAccZ);
-        double dynamicAccWeight = accWeightBase;
-        if (rawG > 1.05)
-            dynamicAccWeight = Math.Max(accWeightMin, accWeightBase - (rawG - 1.05) * 0.04);
-
-        double gyroWeight = 1.0 - dynamicAccWeight;
-
-        f.Roll = gyroWeight * (f.Roll + p.SmoothGyroZ * dt) + dynamicAccWeight * safeAccRoll;
+        // 7. INCLINAZIONE: rotazione attorno all'asse longitudinale (twist).
+        // Il giroscopio segue la rotazione; l'accelerometro corregge la deriva solo
+        // quando il modulo e' vicino a 1 g, perche' in curva misura anche la centrifuga.
+        bool accTrusted = Math.Abs(rawG - 1.0) < 0.15;
+        f.Attitude.Update(
+            p.GyroX, p.GyroY, p.GyroZ,
+            p.SmoothAccX, p.SmoothAccY, p.SmoothAccZ,
+            dt, accTrusted);
+        f.Roll = f.Attitude.TwistZDegrees();
         p.SmoothRoll = f.Roll;
     }
-
-    // Angolo di rollio stimato dall'accelerometro: usa sqrt(Y^2+Z^2) come componente
-    // "verticale" per non essere sensibile al beccheggio/pendenza dello sci.
-    private static double AccelerometerRoll(double accX, double accY, double accZ)
-        => Math.Clamp(
-            Math.Atan2(accX, Math.Sqrt(accY * accY + accZ * accZ)) * (180.0 / Math.PI),
-            -75.0,
-            75.0);
 
     private void OnTurnCompleted(object? sender, SkiTurn turn)
     {
@@ -178,6 +286,8 @@ public class SkiDataProcessor
         {
             _leftOffsets = leftOffsets;
             _rightOffsets = rightOffsets;
+            _fL.Attitude.ReferencePending = true;
+            _fR.Attitude.ReferencePending = true;
         }
         
     }
@@ -202,6 +312,8 @@ public class SkiDataProcessor
         _stableFramesCount = 0;
         _fL.IsInitialized = false;
         _fR.IsInitialized = false;
+        _fL.Attitude.Reset();
+        _fR.Attitude.Reset();
         _fL.AccXBuf.Clear(); _fL.AccYBuf.Clear(); _fL.AccZBuf.Clear();
         _fR.AccXBuf.Clear(); _fR.AccYBuf.Clear(); _fR.AccZBuf.Clear();
     }
