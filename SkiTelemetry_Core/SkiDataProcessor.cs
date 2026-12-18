@@ -305,14 +305,30 @@ public class SkiDataProcessor
             p.GyroX, p.GyroY, p.GyroZ,
             p.SmoothAccX, p.SmoothAccY, p.SmoothAccZ,
             dt, accTrusted);
-        f.Roll = f.Attitude.TwistZDegrees();
+        // Valore mostrato: integrale del giroscopio attorno all'asse dello sci.
+        // E' intrinsecamente istantaneo: nessuna correzione lo tira indietro.
+        f.Roll += p.GyroZ * dt;
+
+        // Correzione di deriva lentissima, solo da fermo: 0.05 deg/s. Non e'
+        // visibile dopo un movimento, ma annulla il bias residuo nel tempo.
+        double attitudeRoll = f.Attitude.TwistZDegrees();
+        bool stillForCorrection = accTrusted &&
+            Math.Sqrt(p.GyroX * p.GyroX + p.GyroY * p.GyroY + p.GyroZ * p.GyroZ) < 3.0;
+        if (stillForCorrection)
+        {
+            double diff = attitudeRoll - f.Roll;
+            diff = ((diff + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
+            f.Roll += 0.05 * diff * dt;
+        }
+
+        f.Roll = Math.Clamp(f.Roll, -85.0, 85.0);
         p.SmoothRoll = f.Roll;
 
         if (++_dbgCounter % 10 == 0)
         {
             System.Diagnostics.Debug.WriteLine(
                 $"[ATT] {(p.Side == SensorSide.Left ? "L" : "R")} " +
-                $"roll={p.SmoothRoll:F1} gyroTwist={f.Attitude.GyroOnlyTwistDegrees():F1} " +
+                $"roll={p.SmoothRoll:F1} att={attitudeRoll:F1} gyroTwist={f.Attitude.GyroOnlyTwistDegrees():F1} " +
                 $"gyro=({p.GyroX:F0},{p.GyroY:F0},{p.GyroZ:F0}) " +
                 $"acc=({p.SmoothAccX:F2},{p.SmoothAccY:F2},{p.SmoothAccZ:F2})");
         }
