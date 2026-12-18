@@ -30,8 +30,8 @@ public class SkiDataProcessor
     {
         private const double DegToRad = Math.PI / 180.0;
         private const double RadToDeg = 180.0 / Math.PI;
-        private const double Kp = 1.0;
-        private const double Ki = 0.05;
+        private const double Kp = 3.0;
+        private const double Ki = 0.1;
 
         private double _w = 1, _x, _y, _z;
         private double _ix, _iy, _iz;
@@ -192,9 +192,12 @@ public class SkiDataProcessor
         p.AccX = Math.Clamp(p.AccX, -6.5f, 6.5f);
         p.AccY = Math.Clamp(p.AccY, -6.5f, 6.5f);
         p.AccZ = Math.Clamp(p.AccZ, -6.5f, 6.5f);
-        p.GyroX = Math.Clamp(p.GyroX, -200f, 200f);
-        p.GyroY = Math.Clamp(p.GyroY, -200f, 200f);
-        p.GyroZ = Math.Clamp(p.GyroZ, -200f, 200f);
+        // Limite alto: serve solo a scartare spike, non a tagliare la rotazione
+        // reale. A 200 °/s una inclinazione veloce veniva troncata e il valore
+        // arrivava a destinazione con secondi di ritardo.
+        p.GyroX = Math.Clamp(p.GyroX, -1000f, 1000f);
+        p.GyroY = Math.Clamp(p.GyroY, -1000f, 1000f);
+        p.GyroZ = Math.Clamp(p.GyroZ, -1000f, 1000f);
 
 
         // Calcolo Delta Time (protetto da divisione per zero o salti temporali)
