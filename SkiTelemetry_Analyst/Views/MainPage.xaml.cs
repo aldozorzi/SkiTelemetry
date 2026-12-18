@@ -139,31 +139,49 @@ namespace SkiTelemetry_Analyst.Views
             }
         }
 
+        private SkiFrame? _latestFrame;
+        private int _uiFrameCounter;
+        private int _uiUpdatePending;
+
         private void OnTelemetryReceived(object? sender, SkiFrame rawFrame)
         {
             if (_isCalibrating) return;
-            //System.Diagnostics.Trace.WriteLine($"[MAinPage] rawPoint {rawPoint} ");
             CalibrationService.Instance.AddFrame(rawFrame, true);
             _dataProcessor.Process(rawFrame);
             if (_logger.IsLogging)
             {
                 _logger.LogData(rawFrame);
             }
-            if (MainThread.IsMainThread)
-            {
-                UpdateDebugUI(rawFrame);
-            }
-            else
+
+            // La schermata dati grezzi non ha bisogno di 50 aggiornamenti al
+            // secondo: postarne uno per frame satura il main thread e la coda
+            // fa arrivare i valori con secondi di ritardo. Si mostra l'ultimo
+            // frame a ~12 Hz, con un solo aggiornamento in coda.
+            _latestFrame = rawFrame;
+            if (++_uiFrameCounter % 4 != 0) return;
+            if (Interlocked.Exchange(ref _uiUpdatePending, 1) == 1) return;
+
+            void Render()
             {
                 try
                 {
-                    MainThread.BeginInvokeOnMainThread(() => UpdateDebugUI(rawFrame));
+                    var frame = _latestFrame;
+                    if (frame != null) UpdateDebugUI(frame);
                 }
-                catch (InvalidOperationException)
+                finally
                 {
-                    // Se il MainThread non è disponibile, ignoriamo l'aggiornamento
-                    // per evitare il crash dell'intera ricezione dati
+                    Interlocked.Exchange(ref _uiUpdatePending, 0);
                 }
+            }
+
+            if (MainThread.IsMainThread)
+            {
+                Render();
+            }
+            else
+            {
+                try { MainThread.BeginInvokeOnMainThread(Render); }
+                catch (InvalidOperationException) { Interlocked.Exchange(ref _uiUpdatePending, 0); }
             }
         }
 
