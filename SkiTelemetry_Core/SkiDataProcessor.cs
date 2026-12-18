@@ -12,7 +12,6 @@ public class SkiDataProcessor
     
 
     public int _stableFramesCount = 0;
-    private int _dbgCounter;
 
     private class FilterState
     {
@@ -39,8 +38,6 @@ public class SkiDataProcessor
         private bool _initialized;
         private double _rw = 1, _rx, _ry, _rz;
 
-        // Diagnostica: stessa integrazione senza correzione accelerometrica.
-        private double _gw = 1, _gx, _gy, _gz;
 
         // Asse longitudinale dello sci nel frame del sensore, ricavato dalla
         // posa di riferimento: asse = X x gravita' (orizzontale, perpendicolare
@@ -55,7 +52,6 @@ public class SkiDataProcessor
             _ix = _iy = _iz = 0;
             _initialized = false;
             _rw = 1; _rx = _ry = _rz = 0;
-            _gw = 1; _gx = _gy = _gz = 0;
             _axisY = 0; _axisZ = 1.0;
             ReferencePending = true;
         }
@@ -63,16 +59,6 @@ public class SkiDataProcessor
         /// <summary>Velocita' di rollio attorno all'asse longitudinale dello sci.</summary>
         public double RollRate(double gx, double gy, double gz)
             => gy * _axisY + gz * _axisZ;
-
-        public double GyroOnlyTwistDegrees()
-        {
-            double rw = _rw * _gw + _rx * _gx + _ry * _gy + _rz * _gz;
-            double rz = _rw * _gz - _rx * _gy + _ry * _gx - _rz * _gw;
-            if (rw < 0) { rw = -rw; rz = -rz; }
-            double a = 2.0 * Math.Atan2(rz, rw) * RadToDeg;
-            a = ((a + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
-            return Math.Clamp(a, -85.0, 85.0);
-        }
 
         public void Update(double gx, double gy, double gz,
                            double ax, double ay, double az,
@@ -140,15 +126,6 @@ public class SkiDataProcessor
             double n = Math.Sqrt(_w * _w + _x * _x + _y * _y + _z * _z);
             if (n > 1e-9) { _w /= n; _x /= n; _y /= n; _z /= n; }
 
-            // Diagnostica: solo giroscopio.
-            double gw = _gw, gx0 = _gx, gy0 = _gy, gz0 = _gz;
-            double gdw = 0.5 * (-gx0 * wx0 - gy0 * wy0 - gz0 * wz0) * dt;
-            double gdx = 0.5 * (gw * wx0 + gy0 * wz0 - gz0 * wy0) * dt;
-            double gdy = 0.5 * (gw * wy0 + gz0 * wx0 - gx0 * wz0) * dt;
-            double gdz = 0.5 * (gw * wz0 + gx0 * wy0 - gy0 * wx0) * dt;
-            _gw = gw + gdw; _gx = gx0 + gdx; _gy = gy0 + gdy; _gz = gz0 + gdz;
-            double gn = Math.Sqrt(_gw * _gw + _gx * _gx + _gy * _gy + _gz * _gz);
-            if (gn > 1e-9) { _gw /= gn; _gx /= gn; _gy /= gn; _gz /= gn; }
         }
 
         public double TwistZDegrees()
@@ -184,8 +161,6 @@ public class SkiDataProcessor
             _x = cx * sinHalf;
             _y = 0;
             _z = cz * sinHalf;
-
-            _gw = _w; _gx = _x; _gy = _y; _gz = _z;
         }
 
         private static (double x, double y, double z) RotateByConjugate(
@@ -342,14 +317,6 @@ public class SkiDataProcessor
         f.Roll = Math.Clamp(f.Roll, -85.0, 85.0);
         p.SmoothRoll = f.Roll;
 
-        if (++_dbgCounter % 10 == 0)
-        {
-            System.Diagnostics.Debug.WriteLine(
-                $"[ATT] {(p.Side == SensorSide.Left ? "L" : "R")} " +
-                $"roll={p.SmoothRoll:F1} att={attitudeRoll:F1} gyroTwist={f.Attitude.GyroOnlyTwistDegrees():F1} " +
-                $"gyro=({p.GyroX:F0},{p.GyroY:F0},{p.GyroZ:F0}) " +
-                $"acc=({p.SmoothAccX:F2},{p.SmoothAccY:F2},{p.SmoothAccZ:F2})");
-        }
     }
 
     private void OnTurnCompleted(object? sender, SkiTurn turn)
