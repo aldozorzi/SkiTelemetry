@@ -12,6 +12,7 @@ public class SkiDataProcessor
     
 
     public int _stableFramesCount = 0;
+    private int _dbgCounter;
 
     private class FilterState
     {
@@ -38,6 +39,9 @@ public class SkiDataProcessor
         private bool _initialized;
         private double _rw = 1, _rx, _ry, _rz;
 
+        // Diagnostica: stessa integrazione senza correzione accelerometrica.
+        private double _gw = 1, _gx, _gy, _gz;
+
         public bool ReferencePending { get; set; } = true;
 
         public void Reset()
@@ -46,7 +50,18 @@ public class SkiDataProcessor
             _ix = _iy = _iz = 0;
             _initialized = false;
             _rw = 1; _rx = _ry = _rz = 0;
+            _gw = 1; _gx = _gy = _gz = 0;
             ReferencePending = true;
+        }
+
+        public double GyroOnlyTwistDegrees()
+        {
+            double rw = _rw * _gw + _rx * _gx + _ry * _gy + _rz * _gz;
+            double rz = _rw * _gz - _rx * _gy + _ry * _gx - _rz * _gw;
+            if (rw < 0) { rw = -rw; rz = -rz; }
+            double a = 2.0 * Math.Atan2(rz, rw) * RadToDeg;
+            a = ((a + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
+            return Math.Clamp(a, -85.0, 85.0);
         }
 
         public void Update(double gx, double gy, double gz,
@@ -76,15 +91,26 @@ public class SkiDataProcessor
             double cy = az * ex - ax * ez;
             double cz = ax * ey - ay * ex;
 
-            double kp = accTrusted ? Kp : 0.0;
-            double ki = accTrusted ? Ki : 0.0;
+            // Correzione accelerometrica solo quando il sensore e' fermo.
+            // In movimento comanda il giroscopio: la correzione, se attiva,
+            // rallenta la risposta di secondi.
+            double gyroMagnitude = Math.Sqrt(gx * gx + gy * gy + gz * gz);
+            bool stationary = accTrusted && gyroMagnitude < 1.0;
+            // In movimento la correzione e' zero: il valore mostrato e' quello
+            // integrato dal giroscopio, senza code. L'accelerometro interviene
+            // solo da fermo per annullare la deriva.
+            double kp = stationary ? Kp : 0.0;
+            double ki = stationary ? Ki : 0.0;
             _ix += ki * cx * dt;
             _iy += ki * cy * dt;
             _iz += ki * cz * dt;
 
-            double wx = gx * DegToRad + kp * cx + _ix;
-            double wy = gy * DegToRad + kp * cy + _iy;
-            double wz = gz * DegToRad + kp * cz + _iz;
+            double wx0 = gx * DegToRad;
+            double wy0 = gy * DegToRad;
+            double wz0 = gz * DegToRad;
+            double wx = wx0 + kp * cx + _ix;
+            double wy = wy0 + kp * cy + _iy;
+            double wz = wz0 + kp * cz + _iz;
 
             double qw = _w, qx = _x, qy = _y, qz = _z;
             double dw = 0.5 * (-qx * wx - qy * wy - qz * wz) * dt;
@@ -95,6 +121,16 @@ public class SkiDataProcessor
             _w = qw + dw; _x = qx + dx; _y = qy + dy; _z = qz + dz;
             double n = Math.Sqrt(_w * _w + _x * _x + _y * _y + _z * _z);
             if (n > 1e-9) { _w /= n; _x /= n; _y /= n; _z /= n; }
+
+            // Diagnostica: solo giroscopio.
+            double gw = _gw, gx0 = _gx, gy0 = _gy, gz0 = _gz;
+            double gdw = 0.5 * (-gx0 * wx0 - gy0 * wy0 - gz0 * wz0) * dt;
+            double gdx = 0.5 * (gw * wx0 + gy0 * wz0 - gz0 * wy0) * dt;
+            double gdy = 0.5 * (gw * wy0 + gz0 * wx0 - gx0 * wz0) * dt;
+            double gdz = 0.5 * (gw * wz0 + gx0 * wy0 - gy0 * wx0) * dt;
+            _gw = gw + gdw; _gx = gx0 + gdx; _gy = gy0 + gdy; _gz = gz0 + gdz;
+            double gn = Math.Sqrt(_gw * _gw + _gx * _gx + _gy * _gy + _gz * _gz);
+            if (gn > 1e-9) { _gw /= gn; _gx /= gn; _gy /= gn; _gz /= gn; }
         }
 
         public double TwistZDegrees()
@@ -130,6 +166,8 @@ public class SkiDataProcessor
             _x = cx * sinHalf;
             _y = 0;
             _z = cz * sinHalf;
+
+            _gw = _w; _gx = _x; _gy = _y; _gz = _z;
         }
 
         private static (double x, double y, double z) RotateByConjugate(
@@ -269,6 +307,15 @@ public class SkiDataProcessor
             dt, accTrusted);
         f.Roll = f.Attitude.TwistZDegrees();
         p.SmoothRoll = f.Roll;
+
+        if (++_dbgCounter % 10 == 0)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"[ATT] {(p.Side == SensorSide.Left ? "L" : "R")} " +
+                $"roll={p.SmoothRoll:F1} gyroTwist={f.Attitude.GyroOnlyTwistDegrees():F1} " +
+                $"gyro=({p.GyroX:F0},{p.GyroY:F0},{p.GyroZ:F0}) " +
+                $"acc=({p.SmoothAccX:F2},{p.SmoothAccY:F2},{p.SmoothAccZ:F2})");
+        }
     }
 
     private void OnTurnCompleted(object? sender, SkiTurn turn)
