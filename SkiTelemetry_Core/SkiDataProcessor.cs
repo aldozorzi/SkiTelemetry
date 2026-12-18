@@ -71,9 +71,10 @@ public class SkiDataProcessor
 
             var (ex, ey, ez) = RotateByConjugate(_w, _x, _y, _z, 0, 1, 0);
 
-            double cx = ey * az - ez * ay;
-            double cy = ez * ax - ex * az;
-            double cz = ex * ay - ey * ax;
+            // Errore = a_misurata x g_stimata: ruota la stima verso la misura.
+            double cx = ay * ez - az * ey;
+            double cy = az * ex - ax * ez;
+            double cz = ax * ey - ay * ex;
 
             double kp = accTrusted ? Kp : 0.0;
             double ki = accTrusted ? Ki : 0.0;
