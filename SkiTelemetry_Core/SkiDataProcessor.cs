@@ -110,8 +110,10 @@ public class SkiDataProcessor
 
         private void InitFromGravity(double ax, double ay, double az)
         {
-            double cx = az;
-            double cz = -ax;
+            // Rotazione che porta la gravita' misurata (a) sull'up del mondo:
+            // q* (0,1,0) q = a. L'asse e' a x up, non up x a.
+            double cx = -az;
+            double cz = ax;
             double s = Math.Sqrt(cx * cx + cz * cz);
             double angle = Math.Atan2(s, ay);
 
