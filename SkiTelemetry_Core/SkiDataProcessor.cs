@@ -42,6 +42,11 @@ public class SkiDataProcessor
         // Diagnostica: stessa integrazione senza correzione accelerometrica.
         private double _gw = 1, _gx, _gy, _gz;
 
+        // Asse longitudinale dello sci nel frame del sensore, ricavato dalla
+        // posa di riferimento: asse = X x gravita' (orizzontale, perpendicolare
+        // all'asse laterale X). Il beccheggio non ha componente su questo asse.
+        private double _axisY, _axisZ = 1.0;
+
         public bool ReferencePending { get; set; } = true;
 
         public void Reset()
@@ -51,8 +56,13 @@ public class SkiDataProcessor
             _initialized = false;
             _rw = 1; _rx = _ry = _rz = 0;
             _gw = 1; _gx = _gy = _gz = 0;
+            _axisY = 0; _axisZ = 1.0;
             ReferencePending = true;
         }
+
+        /// <summary>Velocita' di rollio attorno all'asse longitudinale dello sci.</summary>
+        public double RollRate(double gx, double gy, double gz)
+            => gy * _axisY + gz * _axisZ;
 
         public double GyroOnlyTwistDegrees()
         {
@@ -82,6 +92,14 @@ public class SkiDataProcessor
             {
                 _rw = _w; _rx = _x; _ry = _y; _rz = _z;
                 ReferencePending = false;
+
+                // asse = X x g0 = (0, -g0z, g0y)
+                double axisNorm = Math.Sqrt(az * az + ay * ay);
+                if (axisNorm > 0.2)
+                {
+                    _axisY = -az / axisNorm;
+                    _axisZ = ay / axisNorm;
+                }
             }
 
             var (ex, ey, ez) = RotateByConjugate(_w, _x, _y, _z, 0, 1, 0);
@@ -307,7 +325,7 @@ public class SkiDataProcessor
             dt, accTrusted);
         // Valore mostrato: integrale del giroscopio attorno all'asse dello sci.
         // E' intrinsecamente istantaneo: nessuna correzione lo tira indietro.
-        f.Roll += p.GyroZ * dt;
+        f.Roll += f.Attitude.RollRate(p.GyroX, p.GyroY, p.GyroZ) * dt;
 
         // Correzione di deriva lentissima, solo da fermo: 0.05 deg/s. Non e'
         // visibile dopo un movimento, ma annulla il bias residuo nel tempo.
