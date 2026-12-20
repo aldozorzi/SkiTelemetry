@@ -300,7 +300,8 @@ public class SkiDataProcessor
             dt, accTrusted);
         // Valore mostrato: integrale del giroscopio attorno all'asse dello sci.
         // E' intrinsecamente istantaneo: nessuna correzione lo tira indietro.
-        f.Roll += f.Attitude.RollRate(p.GyroX, p.GyroY, p.GyroZ) * dt;
+        double rollRate = f.Attitude.RollRate(p.GyroX, p.GyroY, p.GyroZ);
+        f.Roll += rollRate * dt;
 
         // Correzione di deriva lentissima, solo da fermo: 0.05 deg/s. Non e'
         // visibile dopo un movimento, ma annulla il bias residuo nel tempo.
@@ -312,6 +313,60 @@ public class SkiDataProcessor
             double diff = attitudeRoll - f.Roll;
             diff = ((diff + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
             f.Roll += 0.05 * diff * dt;
+        }
+        else
+        {
+            // Correzione lenta di deriva basata sul modulo del carico.
+            // In carving la direzione dell'accelerometro resta lungo la normale
+            // dello sci (accRoll ~ 0) mentre il modulo vale 1/cos(angolo):
+            // usiamo il modulo come riferimento assoluto. Vicino a 1 g, se anche
+            // la direzione conferma lo sci piatto, il riferimento e' 0.
+            // I gate sulla direzione evitano di tirare a zero una posa inclinata
+            // tenuta in mano (banco di prova).
+            // La correzione si attiva solo durante un rollio vero: un beccheggio
+            // puro muove soprattutto il giroscopio X e non deve modificare il
+            // rollio mostrato.
+            const double LoadMin = 1.05;
+            const double LoadMax = 2.2;
+            const double FlatMin = 0.92;
+            const double FlatMax = 1.05;
+            const double DriftGain = 0.5; // 1/s, costante di tempo ~2 s
+            const double DirMarginDeg = 8.0;
+            const double SmoothDirLimitDeg = 10.0;
+            const double RawDirLimitDeg = 50.0;
+            const double FlatRawDirLimitDeg = 25.0;
+            const double RollRateMin = 3.0; // deg/s
+            const double RollVsPitchRatio = 0.5;
+
+            bool rollMotion = Math.Abs(rollRate) >= RollRateMin &&
+                              Math.Abs(rollRate) >= RollVsPitchRatio * Math.Abs(p.GyroX);
+
+            if (rollMotion)
+            {
+                double smoothDir = Math.Atan2(
+                    p.SmoothAccX,
+                    Math.Sqrt(p.SmoothAccY * p.SmoothAccY + p.SmoothAccZ * p.SmoothAccZ)) * 180.0 / Math.PI;
+                double rawDir = Math.Atan2(
+                    p.AccX,
+                    Math.Sqrt(p.AccY * p.AccY + p.AccZ * p.AccZ)) * 180.0 / Math.PI;
+
+                bool rollIsOffset = Math.Abs(f.Roll) > Math.Abs(smoothDir) + DirMarginDeg;
+                if (rollIsOffset && Math.Abs(smoothDir) < SmoothDirLimitDeg)
+                {
+                    if (rawG >= LoadMin && rawG <= LoadMax &&
+                        Math.Abs(f.Roll) >= 2.0 && Math.Abs(rawDir) < RawDirLimitDeg)
+                    {
+                        double loadAngle = Math.Acos(Math.Clamp(1.0 / rawG, -1.0, 1.0)) * 180.0 / Math.PI;
+                        double target = Math.CopySign(loadAngle, f.Roll);
+                        f.Roll += DriftGain * (target - f.Roll) * dt;
+                    }
+                    else if (rawG >= FlatMin && rawG <= FlatMax &&
+                             Math.Abs(rawDir) < FlatRawDirLimitDeg)
+                    {
+                        f.Roll -= DriftGain * f.Roll * dt;
+                    }
+                }
+            }
         }
 
         f.Roll = Math.Clamp(f.Roll, -85.0, 85.0);
