@@ -154,15 +154,18 @@ public class TurnMetrics
 public class CalibrationOffsets
 {
     public double AccX, AccY, AccZ;
+    // Fattore di scala uniforme del modulo accelerometrico (1.0 = nessuna
+    // correzione). Non e' un offset di posa: non sottrae la gravita'.
+    public double AccScale = 1.0;
     public double GyroX, GyroY, GyroZ;
 
     public bool isClean()
     {
-        return AccX == 0 &&  AccY == 0 && AccZ == 0 && GyroX==0 && GyroY == 0 && GyroZ == 0;
+        return AccX == 0 && AccY == 0 && AccZ == 0 && AccScale == 1.0 && GyroX==0 && GyroY == 0 && GyroZ == 0;
     }
     public override string ToString()
     {
-        return $"[CalibrationOffsets] AccX: {AccX} - AccY: {AccY} - AccZ: {AccZ} - GyroX: {GyroX} - GyroY: {GyroY} - GyroZ: {GyroZ}";
+        return $"[CalibrationOffsets] AccX: {AccX} - AccY: {AccY} - AccZ: {AccZ} - AccScale: {AccScale} - GyroX: {GyroX} - GyroY: {GyroY} - GyroZ: {GyroZ}";
     }
 }
 

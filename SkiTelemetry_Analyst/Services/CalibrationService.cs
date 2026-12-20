@@ -127,14 +127,16 @@ public class CalibrationService
 
         if (isStationary)
         {
-            // Salva SOLO la calibrazione dei giroscopi
+            // Salva bias giroscopico e scala del modulo accelerometrico.
             OffsetL.GyroX = (float)leftGyroXList.Average;
             OffsetL.GyroY = (float)leftGyroYList.Average;
             OffsetL.GyroZ = (float)leftGyroZList.Average;
+            OffsetL.AccScale = ComputeAccScale(leftAccXList, leftAccYList, leftAccZList);
 
             OffsetR.GyroX = (float)rightGyroXList.Average;
             OffsetR.GyroY = (float)rightGyroYList.Average;
             OffsetR.GyroZ = (float)rightGyroZList.Average;
+            OffsetR.AccScale = ComputeAccScale(rightAccXList, rightAccYList, rightAccZList);
 
             _ = SpeechHelper.SpeakAsync($"Autocalibrazione effettuata.");
 
@@ -161,6 +163,14 @@ public class CalibrationService
         }
     }
 
+    private static double ComputeAccScale(RollingBuffer x, RollingBuffer y, RollingBuffer z)
+    {
+        double gx = x.Average, gy = y.Average, gz = z.Average;
+        double norm = Math.Sqrt(gx * gx + gy * gy + gz * gz);
+        if (!double.IsFinite(norm) || norm < 0.9 || norm > 1.1) return 1.0;
+        return 1.0 / norm;
+    }
+
     public void Save()
     {
         
@@ -176,7 +186,8 @@ public class CalibrationService
 
             AccX = leftAccXList.Average - 0.0,
             AccY = leftAccYList.Average - 1.0,
-            AccZ = leftAccZList.Average - 0.0
+            AccZ = leftAccZList.Average - 0.0,
+            AccScale = ComputeAccScale(leftAccXList, leftAccYList, leftAccZList)
         };
         OffsetR = new CalibrationOffsets
         {
@@ -189,7 +200,8 @@ public class CalibrationService
             // ACCELEROMETRI: Qui decidi la "posa". 
             AccX = rightAccXList.Average - 0.0,
             AccY = rightAccYList.Average - 1.0,
-            AccZ = rightAccZList.Average - 0.0
+            AccZ = rightAccZList.Average - 0.0,
+            AccScale = ComputeAccScale(rightAccXList, rightAccYList, rightAccZList)
         };
 
         /*Preferences.Default.Set("CalibL", l);
@@ -250,6 +262,7 @@ public class CalibrationService
     {
         OffsetL.AccX = OffsetL.AccY = OffsetL.AccZ = 0;
         OffsetR.AccX = OffsetR.AccY = OffsetR.AccZ = 0;
+        OffsetL.AccScale = OffsetR.AccScale = 1.0;
         OffsetL.GyroX = OffsetL.GyroY = OffsetL.GyroZ = OffsetR.GyroX = OffsetR.GyroY = OffsetR.GyroZ = 0;
         ResetBuffers();
         _lastCalibTime = DateTime.MinValue;

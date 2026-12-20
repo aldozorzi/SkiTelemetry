@@ -16,6 +16,8 @@ public class SkiDataProcessor
     private class FilterState
     {
         public double AccX, AccY, AccZ, GyroX, GyroY, GyroZ, Roll;
+        // Canale G dedicato: piu' rapido del canale usato per assetto/inclinazione.
+        public double GAccX, GAccY, GAccZ;
         public Queue<double> AccXBuf = new(5);
         public Queue<double> AccYBuf = new(5);
         public Queue<double> AccZBuf = new(5);
@@ -181,6 +183,9 @@ public class SkiDataProcessor
 
     // Coefficiente di smoothing (0.0 a 1.0). Più è basso, più è filtrato.
     private const double AccAlpha = 0.05;
+    // Il canale G usa la stessa mediana anti-spike ma una EMA più rapida:
+    // costante di tempo ~0.13 s a 50 Hz invece di ~0.4 s.
+    private const double GAlpha = 0.15;
     private const double GyroAlpha = 0.10;
     
 
@@ -214,15 +219,21 @@ public class SkiDataProcessor
         FilterState f = (p.Side == SensorSide.Left) ? _fL : _fR;
         CalibrationOffsets currentOffset = (p.Side == SensorSide.Left) ? _leftOffsets : _rightOffsets;
 
-        // 1. CALIBRAZIONE: solo bias giroscopico. L'accelerometro misura la
-        // gravita', non un errore: sottrarre la posa lo corromperebbe.
+        // 1. CALIBRAZIONE: bias giroscopico e scala del modulo accelerometrico.
+        // L'accelerometro misura la gravita', non un errore: non si sottrae la
+        // posa. Si corregge solo la scala con un fattore uniforme per sensore,
+        // che lascia invariata la direzione del vettore (assetto/inclinazione).
         p.GyroX -= (float)currentOffset.GyroX; p.GyroY -= (float)currentOffset.GyroY; p.GyroZ -= (float)currentOffset.GyroZ;
         //System.Diagnostics.Debug.WriteLine($"p.GyroZ: {p.GyroZ}");
 
+        double accScale = currentOffset.AccScale;
+        if (!double.IsFinite(accScale) || accScale <= 0.5 || accScale >= 1.5)
+            accScale = 1.0;
+
         // 2. CLAMP DI SICUREZZA (Taglio spike da vibrazioni/ADC)
-        p.AccX = Math.Clamp(p.AccX, -6.5f, 6.5f);
-        p.AccY = Math.Clamp(p.AccY, -6.5f, 6.5f);
-        p.AccZ = Math.Clamp(p.AccZ, -6.5f, 6.5f);
+        p.AccX = (float)(Math.Clamp(p.AccX, -6.5f, 6.5f) * accScale);
+        p.AccY = (float)(Math.Clamp(p.AccY, -6.5f, 6.5f) * accScale);
+        p.AccZ = (float)(Math.Clamp(p.AccZ, -6.5f, 6.5f) * accScale);
         // Limite alto: serve solo a scartare spike, non a tagliare la rotazione
         // reale. A 200 °/s una inclinazione veloce veniva troncata e il valore
         // arrivava a destinazione con secondi di ritardo.
@@ -249,6 +260,7 @@ public class SkiDataProcessor
         if (!f.IsInitialized)
         {
             f.AccX = p.AccX; f.AccY = p.AccY; f.AccZ = p.AccZ;
+            f.GAccX = p.AccX; f.GAccY = p.AccY; f.GAccZ = p.AccZ;
             f.GyroX = p.GyroX; f.GyroY = p.GyroY; f.GyroZ = p.GyroZ;
 
             f.Attitude.Reset();
@@ -281,6 +293,11 @@ public class SkiDataProcessor
         p.SmoothAccY = f.AccY = f.AccY + AccAlpha * (maY - f.AccY);
         p.SmoothAccZ = f.AccZ = f.AccZ + AccAlpha * (maZ - f.AccZ);
 
+        // Canale G: stessa mediana anti-spike, EMA più rapida.
+        f.GAccX += GAlpha * (maX - f.GAccX);
+        f.GAccY += GAlpha * (maY - f.GAccY);
+        f.GAccZ += GAlpha * (maZ - f.GAccZ);
+
         // 5. FILTRAGGIO GIROSCOPIO (EMA)
         p.SmoothGyroX = f.GyroX = f.GyroX + GyroAlpha * (p.GyroX - f.GyroX);
         p.SmoothGyroY = f.GyroY = f.GyroY + GyroAlpha * (p.GyroY - f.GyroY);
@@ -288,7 +305,7 @@ public class SkiDataProcessor
 
         //6. G-Force Adjuster
         double rawG = Math.Sqrt(p.SmoothAccX * p.SmoothAccX + p.SmoothAccY * p.SmoothAccY + p.SmoothAccZ * p.SmoothAccZ);
-        p.AdjustedG = rawG;
+        p.AdjustedG = Math.Sqrt(f.GAccX * f.GAccX + f.GAccY * f.GAccY + f.GAccZ * f.GAccZ);
 
         // 7. INCLINAZIONE: rotazione attorno all'asse longitudinale (twist).
         // Il giroscopio segue la rotazione; l'accelerometro corregge la deriva solo

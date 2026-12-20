@@ -346,6 +346,24 @@ Check("Reset fa ripartire la nuova curva dal primo frame",
     emitted.Count == 1 && emitted[0].StartTimestamp == 10000,
     emitted.Count == 1 ? emitted[0].StartTimestamp.ToString() : "nessuna curva");
 
+// 9. La calibrazione di scala accelerometrica corregge il modulo G senza
+// cambiare la direzione del vettore (usata da assetto/inclinazione).
+var scaleProcessor = new SkiDataProcessor();
+scaleProcessor.SetCalibration(
+    new CalibrationOffsets { AccScale = 1.025 },
+    new CalibrationOffsets { AccScale = 1.025 });
+SkiFrame? lastScaleFrame = null;
+for (int i = 0; i < 10; i++)
+{
+    lastScaleFrame = new SkiFrame(
+        new SkiDataPoint { Side = SensorSide.Left, Timestamp = (uint)(i * 20), AccX = 0f, AccY = 1f, AccZ = 0f },
+        new SkiDataPoint { Side = SensorSide.Right, Timestamp = (uint)(i * 20), AccX = 0f, AccY = 1f, AccZ = 0f });
+    scaleProcessor.Process(lastScaleFrame);
+}
+Check("La scala accelerometrica corregge AdjustedG",
+    Math.Abs(lastScaleFrame!.Left.AdjustedG - 1.025) < 0.001,
+    lastScaleFrame.Left.AdjustedG.ToString("F4"));
+
 Console.WriteLine();
 Console.WriteLine($"{checks - failures}/{checks} test superati");
 return failures == 0 ? 0 : 1;
